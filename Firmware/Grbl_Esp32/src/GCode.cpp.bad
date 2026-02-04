@@ -1,0 +1,201 @@
+// -------------------------
+// [10. Dwell ] and VelocityMode
+// -------------------------
+if (gc_block.non_modal_command == NonModal::Dwell)
+{
+    mc_dwell(int32_t(gc_block.values.p * 1000.0f));
+}
+
+// VelocityMode: execute ONCE here (and nowhere else)
+if (gc_block.non_modal_command == NonModal::VelocityModeSet)
+{
+    float vx = gc_block.values.p;
+    float vy = gc_block.values.q;
+
+    // OPTIONAL: If you want M900 to follow current units rather than "mm/s always"
+    // if (gc_block.modal.units == Units::Inches) {
+    //     vx *= MM_PER_INCH;
+    //     vy *= MM_PER_INCH;
+    // }
+
+    velmode_set(vx, vy);
+}
+else if (gc_block.non_modal_command == NonModal::VelocityModeStop)
+{
+    velmode_stop();
+}
+else if (gc_block.non_modal_command == NonModal::VelocityModePause)
+{
+    // You currently interpret P!=0 as pause.
+    // If P was omitted, gc_block.values.p will be 0 due to memset -> that would "resume".
+    // If you want "missing P means pause", change to:
+    // bool pause = bit_istrue(value_words, bit(GCodeWord::P)) ? (gc_block.values.p != 0.0f) : true;
+    velmode_pause(gc_block.values.p != 0.0f);
+}
+// -------------------------
+// [19. Remaining non-modal actions ]:
+// IMPORTANT: VelocityMode cases REMOVED from this switch (no duplicates)
+// -------------------------
+switch (gc_block.non_modal_command)
+{
+case NonModal::SetCoordinateData:
+    coords[coord_select]->set(coord_data);
+    if (gc_state.modal.coord_select == coord_select)
+    {
+        memcpy(gc_state.coord_system, coord_data, sizeof(gc_state.coord_system));
+        system_flag_wco_change();
+    }
+    break;
+case NonModal::GoHome0:
+case NonModal::GoHome1:
+    pl_data->motion.rapidMotion = 1;
+    if (axis_command != AxisCommand::None)
+    {
+        cartesian_to_motors(gc_block.values.xyz, pl_data, gc_state.position);
+    }
+    cartesian_to_motors(coord_data, pl_data, gc_state.position);
+    memcpy(gc_state.position, coord_data, sizeof(gc_state.position));
+    break;
+case NonModal::SetHome0:
+    coords[CoordIndex::G28]->set(gc_state.position);
+    break;
+case NonModal::SetHome1:
+    coords[CoordIndex::G30]->set(gc_state.position);
+    break;
+case NonModal::SetCoordinateOffset:
+    memcpy(gc_state.coord_offset, gc_block.values.xyz, sizeof(gc_block.values.xyz));
+    system_flag_wco_change();
+    break;
+case NonModal::ResetCoordinateOffset:
+    clear_vector(gc_state.coord_offset); // Disable G92 offsets by zeroing offset vector.
+    system_flag_wco_change();
+    break;
+default:
+    break;
+}
+gc_state.modal.motion = gc_block.modal.motion;
+GCDBG("[GCDBG] motion check: modal.motion=%d axis_cmd=%d axis_words=%u blk_before=%p",
+      (int)gc_state.modal.motion,
+      (int)axis_command,
+      (unsigned)axis_words,
+      (void *)plan_get_current_block());
+if (gc_state.modal.motion != Motion::None)
+{
+    if (axis_command == AxisCommand::MotionMode)
+    {
+        GCDBG("[GCDBG] entering MotionMode: motion=%d feed=%.3f dist=%d pos=(%.3f,%.3f,%.3f) tgt=(%.3f,%.3f,%.3f) blk=%p",
+              (int)gc_state.modal.motion,
+              (double)pl_data->feed_rate,
+              (int)gc_state.modal.distance,
+              (double)gc_state.position[0], (double)gc_state.position[1], (double)gc_state.position[2],
+              (double)gc_block.values.xyz[0], (double)gc_block.values.xyz[1], (double)gc_block.values.xyz[2],
+              (void *)plan_get_current_block());
+        GCUpdatePos gc_update_pos = GCUpdatePos::Target;
+        if (gc_state.modal.motion == Motion::Linear)
+        {
+            cartesian_to_motors(gc_block.values.xyz, pl_data, gc_state.position);
+            GCDBG("[GCDBG] after cartesian_to_motors (Linear): blk=%p cycleStart=%d state=%d",
+                  (void *)plan_get_current_block(),
+                  (int)sys_rt_exec_state.bit.cycleStart,
+                  (int)sys.state);
+        }
+        else if (gc_state.modal.motion == Motion::Seek)
+        {
+            pl_data->motion.rapidMotion = 1; // Set rapid motion flag.
+            cartesian_to_motors(gc_block.values.xyz, pl_data, gc_state.position);
+            GCDBG("[GCDBG] after cartesian_to_motors (Linear): blk=%p cycleStart=%d state=%d",
+                  (void *)plan_get_current_block(),
+                  (int)sys_rt_exec_state.bit.cycleStart,
+                  (int)sys.state);
+        }
+        else if ((gc_state.modal.motion == Motion::CwArc) || (gc_state.modal.motion == Motion::CcwArc))
+        {
+            mc_arc(gc_block.values.xyz,
+                   pl_data,
+                   gc_state.position,
+                   gc_block.values.ijk,
+                   gc_block.values.r,
+                   axis_0,
+                   axis_1,
+                   axis_linear,
+                   bit_istrue(gc_parser_flags, GCParserArcIsClockwise));
+            GCDBG("[GCDBG] after mc_arc: blk=%p cycleStart=%d state=%d",
+                  (void *)plan_get_current_block(),
+                  (int)sys_rt_exec_state.bit.cycleStart,
+                  (int)sys.state);
+        }
+        else
+        {
+#ifndef ALLOW_FEED_OVERRIDE_DURING_PROBE_CYCLES
+            pl_data->motion.noFeedOverride = 1;
+#endif
+            gc_update_pos = mc_probe_cycle(gc_block.values.xyz, pl_data, gc_parser_flags);
+            GCDBG("[GCDBG] after mc_probe_cycle: upd=%d blk=%p cycleStart=%d state=%d",
+                  (int)gc_update_pos,
+                  (void *)plan_get_current_block(),
+                  (int)sys_rt_exec_state.bit.cycleStart,
+                  (int)sys.state);
+        }
+        if (gc_update_pos == GCUpdatePos::Target)
+        {
+            memcpy(gc_state.position, gc_block.values.xyz, sizeof(gc_block.values.xyz)); // gc_state.position[] = gc_block.values.xyz[]
+        }
+        else if (gc_update_pos == GCUpdatePos::System)
+        {
+            gc_sync_position(); // gc_state.position[] = sys_position
+        } // == GCUpdatePos::None
+    }
+}
+
+// [21] Program flow (unchanged)
+gc_state.modal.program_flow = gc_block.modal.program_flow;
+switch (gc_state.modal.program_flow)
+{
+case ProgramFlow::Running:
+    break;
+case ProgramFlow::OptionalStop:
+    break;
+case ProgramFlow::Paused:
+    protocol_buffer_synchronize();
+    if (sys.state != State::CheckMode)
+    {
+        sys_rt_exec_state.bit.feedHold = true;
+        protocol_execute_realtime();
+    }
+    break;
+case ProgramFlow::CompletedM2:
+case ProgramFlow::CompletedM30:
+    protocol_buffer_synchronize();
+    report_feedback_message(Message::ProgramEnd);
+    user_m30();
+    break;
+}
+gc_state.modal.program_flow = ProgramFlow::Running;
+
+return Error::Ok;
+}
+
+/*
+  Not supported:
+
+  - Canned cycles
+  - Tool radius compensation
+  - A,B,C-axes
+  - Evaluation of expressions
+  - Variables
+  - Override control (TBD)
+  - Tool changes
+  - Switches
+
+   (*) Indicates optional parameter, enabled through config.h and re-compile
+   group 0 = {G92.2, G92.3} (Non modal: Cancel and re-enable G92 offsets)
+   group 1 = {G81 - G89} (Motion modes: Canned cycles)
+   group 4 = {M1} (Optional stop, ignored)
+   group 6 = {M6} (Tool change)
+   group 7 = {G41, G42} cutter radius compensation (G40 is supported)
+   group 8 = {G43} tool length offset (G43.1/G49 are supported)
+   group 8 = {M7*} enable mist coolant (* Compile-option)
+   group 9 = {M48, M49} enable/disable feed and speed override switches
+   group 10 = {G98, G99} return mode canned cycles
+   group 13 = {G61.1, G64} path control mode (G61 is supported)
+*/

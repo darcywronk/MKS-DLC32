@@ -29,7 +29,7 @@
 // support it anyway.  The following suppresses Intellisense
 // problem reports.
 #ifndef M_PI
-#    define M_PI 3.14159265358979323846
+#define M_PI 3.14159265358979323846
 #endif
 
 SquaringMode ganged_mode = SquaringMode::Dual;
@@ -42,24 +42,31 @@ SquaringMode ganged_mode = SquaringMode::Dual;
 // mc_line and plan_buffer_line is done primarily to place non-planner-type functions from being
 // in the planner and to let backlash compensation or canned cycle integration simple and direct.
 // returns true if line was submitted to planner, or false if intentionally dropped.
-bool mc_line(float* target, plan_line_data_t* pl_data) {
+bool mc_line(float *target, plan_line_data_t *pl_data)
+{
+    grbl_msg_sendf(CLIENT_SERIAL, MsgLevel::Info,
+                   "MC_LINE: state=%d abort=%d check=%d",
+                   (int)sys.state, (int)sys.abort, (int)(sys.state == State::CheckMode));
     bool submitted_result = false;
     // store the plan data so it can be cancelled by the protocol system if needed
     sys_pl_data_inflight = pl_data;
     // If enabled, check for soft limit violations. Placed here all line motions are picked up
     // from everywhere in Grbl.
-    if (soft_limits->get()) {
+    if (soft_limits->get())
+    {
         // NOTE: Block jog state. Jogging is a special case and soft limits are handled independently.
         // if (sys.state != State::Jog) {
         //     limits_soft_check(target);
         // }  // mks_fix
 
-        if((sys.state != State::Jog) && (mks_ui_page.mks_ui_page != MKS_UI_Pring)) {
+        if ((sys.state != State::Jog) && (mks_ui_page.mks_ui_page != MKS_UI_Pring))
+        {
             limits_soft_check(target);
         }
     }
     // If in check gcode mode, prevent motion by blocking planner. Soft limits still work.
-    if (sys.state == State::CheckMode) {
+    if (sys.state == State::CheckMode)
+    {
         sys_pl_data_inflight = NULL;
         return submitted_result;
     }
@@ -78,43 +85,60 @@ bool mc_line(float* target, plan_line_data_t* pl_data) {
     // parser and planner are separate from the system machine positions, this is doable.
     // If the buffer is full: good! That means we are well ahead of the robot.
     // Remain in this loop until there is room in the buffer.
-    do {
-        protocol_execute_realtime();  // Check for any run-time commands
-        if (sys.abort) {
+    do
+    {
+        protocol_execute_realtime(); // Check for any run-time commands
+        if (sys.abort)
+        {
             sys_pl_data_inflight = NULL;
-            return submitted_result;  // Bail, if system abort.
+            return submitted_result; // Bail, if system abort.
         }
-        if (plan_check_full_buffer()) {
-            protocol_auto_cycle_start();  // Auto-cycle start when buffer is full.
-        } else {
+        if (plan_check_full_buffer())
+        {
+            grbl_msg_sendf(CLIENT_SERIAL, MsgLevel::Info, "MC_LINE: planner full");
+            protocol_auto_cycle_start();
+        }
+        else
+        {
             break;
         }
     } while (1);
     // Plan and queue motion into planner buffer
     // uint8_t plan_status; // Not used in normal operation.
-    if (sys_pl_data_inflight == pl_data) {
+    if (sys_pl_data_inflight == pl_data)
+    {
+
+        grbl_msg_sendf(CLIENT_SERIAL, MsgLevel::Info,
+                       "MC_LINE: queueing X=%.3f Y=%.3f Z=%.3f F=%.2f",
+                       target[0], target[1], target[2], pl_data->feed_rate);
+
         plan_buffer_line(target, pl_data);
+
+        grbl_msg_sendf(CLIENT_SERIAL, MsgLevel::Info, "MC_LINE: queued");
         submitted_result = true;
     }
     sys_pl_data_inflight = NULL;
     return submitted_result;
 }
 
-bool __attribute__((weak)) cartesian_to_motors(float* target, plan_line_data_t* pl_data, float* position) {
+bool __attribute__((weak)) cartesian_to_motors(float *target, plan_line_data_t *pl_data, float *position)
+{
     return mc_line(target, pl_data);
 }
 
-bool __attribute__((weak)) kinematics_pre_homing(uint8_t cycle_mask) {
-    return false;  // finish normal homing cycle
+bool __attribute__((weak)) kinematics_pre_homing(uint8_t cycle_mask)
+{
+    return false; // finish normal homing cycle
 }
 
 void __attribute__((weak)) kinematics_post_homing() {}
 
-void __attribute__((weak)) motors_to_cartesian(float* cartesian, float* motors, int n_axis) {
+void __attribute__((weak)) motors_to_cartesian(float *cartesian, float *motors, int n_axis)
+{
     memcpy(cartesian, motors, n_axis * sizeof(motors[0]));
 }
 
-void __attribute__((weak)) forward_kinematics(float* position) {}
+void __attribute__((weak)) forward_kinematics(float *position) {}
 // Execute an arc in offset mode format. position == current xyz, target == target xyz,
 // offset == offset from current xyz, axis_X defines circle plane in tool space, axis_linear is
 // the direction of helical travel, radius == circle radius, isclockwise boolean. Used
@@ -122,37 +146,44 @@ void __attribute__((weak)) forward_kinematics(float* position) {}
 // The arc is approximated by generating a huge number of tiny, linear segments. The chordal tolerance
 // of each segment is configured in the arc_tolerance setting, which is defined to be the maximum normal
 // distance from segment to the circle when the end points both lie on the circle.
-void mc_arc(float*            target,
-            plan_line_data_t* pl_data,
-            float*            position,
-            float*            offset,
-            float             radius,
-            uint8_t           axis_0,
-            uint8_t           axis_1,
-            uint8_t           axis_linear,
-            uint8_t           is_clockwise_arc) {
+void mc_arc(float *target,
+            plan_line_data_t *pl_data,
+            float *position,
+            float *offset,
+            float radius,
+            uint8_t axis_0,
+            uint8_t axis_1,
+            uint8_t axis_linear,
+            uint8_t is_clockwise_arc)
+{
     float center_axis0 = position[axis_0] + offset[axis_0];
     float center_axis1 = position[axis_1] + offset[axis_1];
-    float r_axis0      = -offset[axis_0];  // Radius vector from center to current location
-    float r_axis1      = -offset[axis_1];
-    float rt_axis0     = target[axis_0] - center_axis0;
-    float rt_axis1     = target[axis_1] - center_axis1;
+    float r_axis0 = -offset[axis_0]; // Radius vector from center to current location
+    float r_axis1 = -offset[axis_1];
+    float rt_axis0 = target[axis_0] - center_axis0;
+    float rt_axis1 = target[axis_1] - center_axis1;
 
-    float previous_position[MAX_N_AXIS] = { 0.0, 0.0, 0.0, 0.0, 0.0, 0.0 };
+    float previous_position[MAX_N_AXIS] = {0.0, 0.0, 0.0, 0.0, 0.0, 0.0};
 
     uint16_t n;
-    auto     n_axis = number_axis->get();
-    for (n = 0; n < n_axis; n++) {
+    auto n_axis = number_axis->get();
+    for (n = 0; n < n_axis; n++)
+    {
         previous_position[n] = position[n];
     }
     // CCW angle between position and target from circle center. Only one atan2() trig computation required.
     float angular_travel = atan2(r_axis0 * rt_axis1 - r_axis1 * rt_axis0, r_axis0 * rt_axis0 + r_axis1 * rt_axis1);
-    if (is_clockwise_arc) {  // Correct atan2 output per direction
-        if (angular_travel >= -ARC_ANGULAR_TRAVEL_EPSILON) {
+    if (is_clockwise_arc)
+    { // Correct atan2 output per direction
+        if (angular_travel >= -ARC_ANGULAR_TRAVEL_EPSILON)
+        {
             angular_travel -= 2 * M_PI;
         }
-    } else {
-        if (angular_travel <= ARC_ANGULAR_TRAVEL_EPSILON) {
+    }
+    else
+    {
+        if (angular_travel <= ARC_ANGULAR_TRAVEL_EPSILON)
+        {
             angular_travel += 2 * M_PI;
         }
     }
@@ -161,15 +192,17 @@ void mc_arc(float*            target,
     // is desired, i.e. least-squares, midpoint on arc, just change the mm_per_arc_segment calculation.
     // For the intended uses of Grbl, this value shouldn't exceed 2000 for the strictest of cases.
     uint16_t segments = floor(fabs(0.5 * angular_travel * radius) / sqrt(arc_tolerance->get() * (2 * radius - arc_tolerance->get())));
-    if (segments) {
+    if (segments)
+    {
         // Multiply inverse feed_rate to compensate for the fact that this movement is approximated
         // by a number of discrete segments. The inverse feed_rate should be correct for the sum of
         // all segments.
-        if (pl_data->motion.inverseTime) {
+        if (pl_data->motion.inverseTime)
+        {
             pl_data->feed_rate *= segments;
-            pl_data->motion.inverseTime = 0;  // Force as feed absolute mode over arc segments.
+            pl_data->motion.inverseTime = 0; // Force as feed absolute mode over arc segments.
         }
-        float theta_per_segment  = angular_travel / segments;
+        float theta_per_segment = angular_travel / segments;
         float linear_per_segment = (target[axis_linear] - position[axis_linear]) / segments;
         /* Vector rotation by transformation matrix: r is the original vector, r_T is the rotated vector,
            and phi is the angle of rotation. Solution approach by Jens Geisler.
@@ -200,39 +233,44 @@ void mc_arc(float*            target,
         float cos_T = 2.0 - theta_per_segment * theta_per_segment;
         float sin_T = theta_per_segment * 0.16666667 * (cos_T + 4.0);
         cos_T *= 0.5;
-        float    sin_Ti;
-        float    cos_Ti;
-        float    r_axisi;
+        float sin_Ti;
+        float cos_Ti;
+        float r_axisi;
         uint16_t i;
-        uint8_t  count             = 0;
-        float    original_feedrate = pl_data->feed_rate;  // Kinematics may alter the feedrate, so save an original copy
-        for (i = 1; i < segments; i++) {                  // Increment (segments-1).
-            if (count < N_ARC_CORRECTION) {
+        uint8_t count = 0;
+        float original_feedrate = pl_data->feed_rate; // Kinematics may alter the feedrate, so save an original copy
+        for (i = 1; i < segments; i++)
+        { // Increment (segments-1).
+            if (count < N_ARC_CORRECTION)
+            {
                 // Apply vector rotation matrix. ~40 usec
                 r_axisi = r_axis0 * sin_T + r_axis1 * cos_T;
                 r_axis0 = r_axis0 * cos_T - r_axis1 * sin_T;
                 r_axis1 = r_axisi;
                 count++;
-            } else {
+            }
+            else
+            {
                 // Arc correction to radius vector. Computed only every N_ARC_CORRECTION increments. ~375 usec
                 // Compute exact location by applying transformation matrix from initial radius vector(=-offset).
-                cos_Ti  = cos(i * theta_per_segment);
-                sin_Ti  = sin(i * theta_per_segment);
+                cos_Ti = cos(i * theta_per_segment);
+                sin_Ti = sin(i * theta_per_segment);
                 r_axis0 = -offset[axis_0] * cos_Ti + offset[axis_1] * sin_Ti;
                 r_axis1 = -offset[axis_0] * sin_Ti - offset[axis_1] * cos_Ti;
-                count   = 0;
+                count = 0;
             }
             // Update arc_target location
             position[axis_0] = center_axis0 + r_axis0;
             position[axis_1] = center_axis1 + r_axis1;
             position[axis_linear] += linear_per_segment;
-            pl_data->feed_rate = original_feedrate;  // This restores the feedrate kinematics may have altered
+            pl_data->feed_rate = original_feedrate; // This restores the feedrate kinematics may have altered
             cartesian_to_motors(position, pl_data, previous_position);
-            previous_position[axis_0]      = position[axis_0];
-            previous_position[axis_1]      = position[axis_1];
+            previous_position[axis_0] = position[axis_0];
+            previous_position[axis_1] = position[axis_1];
             previous_position[axis_linear] = position[axis_linear];
             // Bail mid-circle on system abort. Runtime command check already performed by mc_line.
-            if (sys.abort) {
+            if (sys.abort)
+            {
                 return;
             }
         }
@@ -242,8 +280,10 @@ void mc_arc(float*            target,
 }
 
 // Execute dwell in seconds.
-bool mc_dwell(int32_t milliseconds) {
-    if (milliseconds <= 0 || sys.state == State::CheckMode) {
+bool mc_dwell(int32_t milliseconds)
+{
+    if (milliseconds <= 0 || sys.state == State::CheckMode)
+    {
         return false;
     }
     protocol_buffer_synchronize();
@@ -252,7 +292,8 @@ bool mc_dwell(int32_t milliseconds) {
 
 // return true if the mask has exactly one bit set,
 // so it refers to exactly one axis
-static bool mask_is_single_axis(uint8_t axis_mask) {
+static bool mask_is_single_axis(uint8_t axis_mask)
+{
     // This code depends on the fact that, for binary numberes
     // with only one bit set - and only for such numbers -
     // the bits in one less than the number are disjoint
@@ -264,10 +305,13 @@ static bool mask_is_single_axis(uint8_t axis_mask) {
     return axis_mask && ((axis_mask & (axis_mask - 1)) == 0);
 }
 
-static bool axis_is_squared(uint8_t axis_mask) {
+static bool axis_is_squared(uint8_t axis_mask)
+{
     // Squaring can only be done if it is the only axis in the mask
-    if (axis_mask & homing_squared_axes->get()) {
-        if (mask_is_single_axis(axis_mask)) {
+    if (axis_mask & homing_squared_axes->get())
+    {
+        if (mask_is_single_axis(axis_mask))
+        {
             return true;
         }
         grbl_msg_sendf(CLIENT_ALL, MsgLevel::Info, "Cannot multi-axis home with squared axes. Homing normally");
@@ -278,50 +322,58 @@ static bool axis_is_squared(uint8_t axis_mask) {
 }
 
 #ifdef USE_I2S_STEPS
-#    define BACKUP_STEPPER(save_stepper)                                                                                                   \
-        do {                                                                                                                               \
-            if (save_stepper == ST_I2S_STREAM) {                                                                                           \
-                stepper_switch(ST_I2S_STATIC); /* Change the stepper to reduce the delay for accurate probing. */                          \
-            }                                                                                                                              \
-        } while (0)
+#define BACKUP_STEPPER(save_stepper)                                                                          \
+    do                                                                                                        \
+    {                                                                                                         \
+        if (save_stepper == ST_I2S_STREAM)                                                                    \
+        {                                                                                                     \
+            stepper_switch(ST_I2S_STATIC); /* Change the stepper to reduce the delay for accurate probing. */ \
+        }                                                                                                     \
+    } while (0)
 
-#    define RESTORE_STEPPER(save_stepper)                                                                                                  \
-        do {                                                                                                                               \
-            if (save_stepper == ST_I2S_STREAM && current_stepper != ST_I2S_STREAM) {                                                       \
-                stepper_switch(ST_I2S_STREAM); /* Put the stepper back on. */                                                              \
-            }                                                                                                                              \
-        } while (0)
+#define RESTORE_STEPPER(save_stepper)                                          \
+    do                                                                         \
+    {                                                                          \
+        if (save_stepper == ST_I2S_STREAM && current_stepper != ST_I2S_STREAM) \
+        {                                                                      \
+            stepper_switch(ST_I2S_STREAM); /* Put the stepper back on. */      \
+        }                                                                      \
+    } while (0)
 #else
-#    define BACKUP_STEPPER(save_stepper)
-#    define RESTORE_STEPPER(save_stepper)
+#define BACKUP_STEPPER(save_stepper)
+#define RESTORE_STEPPER(save_stepper)
 #endif
 
 // Perform homing cycle to locate and set machine zero. Only '$H' executes this command.
 // NOTE: There should be no motions in the buffer and Grbl must be in an idle state before
 // executing the homing cycle. This prevents incorrect buffered plans after homing.
-void mc_homing_cycle(uint8_t cycle_mask) {
+void mc_homing_cycle(uint8_t cycle_mask)
+{
     bool no_cycles_defined = true;
 
-    if (user_defined_homing(cycle_mask)) {
+    if (user_defined_homing(cycle_mask))
+    {
         return;
     }
 
     // This give kinematics a chance to do something before normal homing
     // if it returns true, the homing is canceled.
-    if (kinematics_pre_homing(cycle_mask)) {
+    if (kinematics_pre_homing(cycle_mask))
+    {
         return;
     }
     // Check and abort homing cycle, if hard limits are already enabled. Helps prevent problems
     // with machines with limits wired on both ends of travel to one limit pin.
     // TODO: Move the pin-specific LIMIT_PIN call to Limits.cpp as a function.
 #ifdef LIMITS_TWO_SWITCHES_ON_AXES
-    if (limits_get_state()) {
-        mc_reset();  // Issue system reset and ensure spindle and coolant are shutdown.
+    if (limits_get_state())
+    {
+        mc_reset(); // Issue system reset and ensure spindle and coolant are shutdown.
         sys_rt_exec_alarm = ExecAlarm::HardLimit;
         return;
     }
 #endif
-    limits_disable();  // Disable hard limits pin change register for cycle duration
+    limits_disable(); // Disable hard limits pin change register for cycle duration
     // -------------------------------------------------------------------------------------
     // Perform homing routine. NOTE: Special motion case. Only system reset works.
     n_homing_locate_cycle = NHomingLocateCycle;
@@ -330,52 +382,64 @@ void mc_homing_cycle(uint8_t cycle_mask) {
     if (cycle_mask) { limits_go_home(cycle_mask); } // Perform homing cycle based on mask.
     else
     */
-    if (cycle_mask) {
-        if (!axis_is_squared(cycle_mask)) {
-            limits_go_home(cycle_mask);  // Homing cycle 0
-        } else {
-            ganged_mode           = SquaringMode::Dual;
-            n_homing_locate_cycle = 0;  // don't do a second touch cycle
+    if (cycle_mask)
+    {
+        if (!axis_is_squared(cycle_mask))
+        {
+            limits_go_home(cycle_mask); // Homing cycle 0
+        }
+        else
+        {
+            ganged_mode = SquaringMode::Dual;
+            n_homing_locate_cycle = 0; // don't do a second touch cycle
             limits_go_home(cycle_mask);
-            ganged_mode           = SquaringMode::A;
-            n_homing_locate_cycle = NHomingLocateCycle;  // restore to default value
+            ganged_mode = SquaringMode::A;
+            n_homing_locate_cycle = NHomingLocateCycle; // restore to default value
             limits_go_home(cycle_mask);
             ganged_mode = SquaringMode::B;
             limits_go_home(cycle_mask);
-            ganged_mode = SquaringMode::Dual;  // always return to dual
+            ganged_mode = SquaringMode::Dual; // always return to dual
         }
-    }  // Perform homing cycle based on mask.
+    } // Perform homing cycle based on mask.
     else
 #endif
     {
-        for (int cycle = 0; cycle < MAX_N_AXIS; cycle++) {
+        for (int cycle = 0; cycle < MAX_N_AXIS; cycle++)
+        {
             auto homing_mask = homing_cycle[cycle]->get();
-            if (homing_mask) {  // if there are some axes in this cycle
+            if (homing_mask)
+            { // if there are some axes in this cycle
                 no_cycles_defined = false;
-                if (!axis_is_squared(homing_mask)) {
-                    limits_go_home(homing_mask);  // Homing cycle 0
-                } else {
-                    ganged_mode           = SquaringMode::Dual;
-                    n_homing_locate_cycle = 0;  // don't do a second touch cycle
+                if (!axis_is_squared(homing_mask))
+                {
+                    limits_go_home(homing_mask); // Homing cycle 0
+                }
+                else
+                {
+                    ganged_mode = SquaringMode::Dual;
+                    n_homing_locate_cycle = 0; // don't do a second touch cycle
                     limits_go_home(homing_mask);
-                    ganged_mode           = SquaringMode::A;
-                    n_homing_locate_cycle = NHomingLocateCycle;  // restore to default value
+                    ganged_mode = SquaringMode::A;
+                    n_homing_locate_cycle = NHomingLocateCycle; // restore to default value
                     limits_go_home(homing_mask);
                     ganged_mode = SquaringMode::B;
                     limits_go_home(homing_mask);
-                    ganged_mode = SquaringMode::Dual;  // always return to dual
+                    ganged_mode = SquaringMode::Dual; // always return to dual
                 }
             }
         }
 
-        if (no_cycles_defined) {
+        if (no_cycles_defined)
+        {
             report_status_message(Error::HomingNoCycles, CLIENT_ALL);
         }
     }
 
-    protocol_execute_realtime();  // Check for reset and set system abort.
+    protocol_execute_realtime(); // Check for reset and set system abort.
 
-    if (sys.abort) { return;  // Did not complete. Alarm state set by mc_alarm.
+    if (sys.abort)
+    {
+        return; // Did not complete. Alarm state set by mc_alarm.
     }
     // Homing cycle complete! Setup system for normal operation.
     // -------------------------------------------------------------------------------------
@@ -393,9 +457,11 @@ void mc_homing_cycle(uint8_t cycle_mask) {
 
 // Perform tool length probe cycle. Requires probe switch.
 // NOTE: Upon probe failure, the program will be stopped and placed into ALARM state.
-GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, uint8_t parser_flags) {
+GCUpdatePos mc_probe_cycle(float *target, plan_line_data_t *pl_data, uint8_t parser_flags)
+{
     // TODO: Need to update this cycle so it obeys a non-auto cycle start.
-    if (sys.state == State::CheckMode) {
+    if (sys.state == State::CheckMode)
+    {
 #ifdef SET_CHECK_MODE_PROBE_TO_START
         return GCUpdatePos::None;
 #else
@@ -404,9 +470,10 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, uint8_t par
     }
     // Finish all queued commands and empty planner buffer before starting probe cycle.
     protocol_buffer_synchronize();
-    
-    if (sys.abort) {
-        return GCUpdatePos::None;  // Return if system reset has been issued.
+
+    if (sys.abort)
+    {
+        return GCUpdatePos::None; // Return if system reset has been issued.
     }
 
 #ifdef USE_I2S_STEPS
@@ -417,16 +484,17 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, uint8_t par
 
     // Initialize probing control variables
     uint8_t is_probe_away = bit_istrue(parser_flags, GCParserProbeIsAway);
-    uint8_t is_no_error   = bit_istrue(parser_flags, GCParserProbeIsNoError);
-    sys.probe_succeeded   = false;  // Re-initialize probe history before beginning cycle.
+    uint8_t is_no_error = bit_istrue(parser_flags, GCParserProbeIsNoError);
+    sys.probe_succeeded = false; // Re-initialize probe history before beginning cycle.
     set_probe_direction(is_probe_away);
     // After syncing, check if probe is already triggered. If so, halt and issue alarm.
     // NOTE: This probe initialization error applies to all probing cycles.
-    if (probe_get_state() ^ is_probe_away) {  // Check probe pin state.
+    if (probe_get_state() ^ is_probe_away)
+    { // Check probe pin state.
         sys_rt_exec_alarm = ExecAlarm::ProbeFailInitial;
         protocol_execute_realtime();
-        RESTORE_STEPPER(save_stepper);  // Switch the stepper mode to the previous mode
-        return GCUpdatePos::None;       // Nothing else to do but bail.
+        RESTORE_STEPPER(save_stepper); // Switch the stepper mode to the previous mode
+        return GCUpdatePos::None;      // Nothing else to do but bail.
     }
     // Setup and queue probing motion. Auto cycle-start should not start the cycle.
     grbl_msg_sendf(CLIENT_SERIAL, MsgLevel::Info, "Found");
@@ -435,83 +503,103 @@ GCUpdatePos mc_probe_cycle(float* target, plan_line_data_t* pl_data, uint8_t par
     sys_probe_state = Probe::Active;
     // Perform probing cycle. Wait here until probe is triggered or motion completes.
     sys_rt_exec_state.bit.cycleStart = true;
-    do {
+    do
+    {
         protocol_execute_realtime();
-        if (sys.abort) {
-            RESTORE_STEPPER(save_stepper);  // Switch the stepper mode to the previous mode
-            return GCUpdatePos::None;       // Check for system abort
+        if (sys.abort)
+        {
+            RESTORE_STEPPER(save_stepper); // Switch the stepper mode to the previous mode
+            return GCUpdatePos::None;      // Check for system abort
         }
     } while (sys.state != State::Idle);
 
     // Switch the stepper mode to the previous mode
     RESTORE_STEPPER(save_stepper);
-    
+
     // Probing cycle complete!
     // Set state variables and error out, if the probe failed and cycle with error is enabled.
-    if (sys_probe_state == Probe::Active) {
-        if (is_no_error) {
+    if (sys_probe_state == Probe::Active)
+    {
+        if (is_no_error)
+        {
             grbl_send(CLIENT_WEBUI, "Probe cycle succeed\n");
             memcpy(sys_probe_position, sys_position, sizeof(sys_position));
-        } else {
+        }
+        else
+        {
             probe_run.flag = 2;
             grbl_send(CLIENT_WEBUI, "Probe cycle fail\n");
             sys_rt_exec_alarm = ExecAlarm::ProbeFailContact;
         }
-    } else {
+    }
+    else
+    {
         probe_run.flag = 1;
         grbl_send(CLIENT_WEBUI, "Probe cycle succeed\n");
-        sys.probe_succeeded = true;  // Indicate to system the probing cycle completed successfully.
+        sys.probe_succeeded = true; // Indicate to system the probing cycle completed successfully.
     }
-    sys_probe_state = Probe::Off;  // Ensure probe state monitor is disabled.
-    protocol_execute_realtime();   // Check and execute run-time commands
+    sys_probe_state = Probe::Off; // Ensure probe state monitor is disabled.
+    protocol_execute_realtime();  // Check and execute run-time commands
     // Reset the stepper and planner buffers to remove the remainder of the probe motion.
-    st_reset();            // Reset step segment buffer.
-    plan_reset();          // Reset planner buffer. Zero planner positions. Ensure probing motion is cleared.
-    plan_sync_position();  // Sync planner position to current machine position.
+    st_reset();           // Reset step segment buffer.
+    plan_reset();         // Reset planner buffer. Zero planner positions. Ensure probing motion is cleared.
+    plan_sync_position(); // Sync planner position to current machine position.
 #ifdef MESSAGE_PROBE_COORDINATES
     // All done! Output the probe position as message.
     report_probe_parameters(CLIENT_ALL);
 #endif
-    if (sys.probe_succeeded) {
+    if (sys.probe_succeeded)
+    {
         // grbl_send(CLIENT_WEBUI, "Probe cycle succeed\n");
-        return GCUpdatePos::System;  // Successful probe cycle.
-    } else {
+        return GCUpdatePos::System; // Successful probe cycle.
+    }
+    else
+    {
         // grbl_send(CLIENT_WEBUI, "Probe cycle fail\n");
-        return GCUpdatePos::Target;  // Failed to trigger probe within travel. With or without error.
+        return GCUpdatePos::Target; // Failed to trigger probe within travel. With or without error.
     }
 }
 
 // Plans and executes the single special motion case for parking. Independent of main planner buffer.
 // NOTE: Uses the always free planner ring buffer head to store motion parameters for execution.
-void mc_parking_motion(float* parking_target, plan_line_data_t* pl_data) {
-    if (sys.abort) {
-        return;  // Block during abort.
+void mc_parking_motion(float *parking_target, plan_line_data_t *pl_data)
+{
+    if (sys.abort)
+    {
+        return; // Block during abort.
     }
     uint8_t plan_status = plan_buffer_line(parking_target, pl_data);
-    if (plan_status) {
+    if (plan_status)
+    {
         sys.step_control.executeSysMotion = true;
-        sys.step_control.endMotion        = false;  // Allow parking motion to execute, if feed hold is active.
-        st_parking_setup_buffer();                  // Setup step segment buffer for special parking motion case
+        sys.step_control.endMotion = false; // Allow parking motion to execute, if feed hold is active.
+        st_parking_setup_buffer();          // Setup step segment buffer for special parking motion case
         st_prep_buffer();
         st_wake_up();
-        do {
+        do
+        {
             protocol_exec_rt_system();
-            if (sys.abort) {
+            if (sys.abort)
+            {
                 return;
             }
         } while (sys.step_control.executeSysMotion);
-        st_parking_restore_buffer();  // Restore step segment buffer to normal run state.
-    } else {
+        st_parking_restore_buffer(); // Restore step segment buffer to normal run state.
+    }
+    else
+    {
         sys.step_control.executeSysMotion = false;
         protocol_exec_rt_system();
     }
 }
 
 #ifdef ENABLE_PARKING_OVERRIDE_CONTROL
-void mc_override_ctrl_update(uint8_t override_state) {
+void mc_override_ctrl_update(uint8_t override_state)
+{
     // Finish all queued commands before altering override control state
     protocol_buffer_synchronize();
-    if (sys.abort) {
+    if (sys.abort)
+    {
         return;
     }
     sys.override_ctrl = override_state;
@@ -523,10 +611,12 @@ void mc_override_ctrl_update(uint8_t override_state) {
 // is in a motion state. If so, kills the steppers and sets the system alarm to flag position
 // lost, since there was an abrupt uncontrolled deceleration. Called at an interrupt level by
 // realtime abort command and hard limits. So, keep to a minimum.
-void mc_reset() {
+void mc_reset()
+{
     grbl_msg_sendf(CLIENT_SERIAL, MsgLevel::Debug, "mc_reset()");
     // Only this function can set the system reset. Helps prevent multiple kill calls.
-    if (!sys_rt_exec_state.bit.reset) {
+    if (!sys_rt_exec_state.bit.reset)
+    {
         sys_rt_exec_state.bit.reset = true;
         // Kill spindle and coolant.
         spindle->stop();
@@ -537,8 +627,9 @@ void mc_reset() {
         sys_analog_all_off();
 #ifdef ENABLE_SD_CARD
         // do we need to stop a running SD job?
-        if (get_sd_state(false) == SDState::BusyPrinting) {
-            //Report print stopped
+        if (get_sd_state(false) == SDState::BusyPrinting)
+        {
+            // Report print stopped
             report_feedback_message(Message::SdFileQuit);
             closeFile();
         }
@@ -548,20 +639,26 @@ void mc_reset() {
         // the steppers enabled by avoiding the go_idle call altogether, unless the motion state is
         // violated, by which, all bets are off.
         if ((sys.state == State::Cycle || sys.state == State::Homing || sys.state == State::Jog) ||
-            (sys.step_control.executeHold || sys.step_control.executeSysMotion)) {
-            if (sys.state == State::Homing) {
-                if (sys_rt_exec_alarm == ExecAlarm::None) {
+            (sys.step_control.executeHold || sys.step_control.executeSysMotion))
+        {
+            if (sys.state == State::Homing)
+            {
+                if (sys_rt_exec_alarm == ExecAlarm::None)
+                {
                     sys_rt_exec_alarm = ExecAlarm::HomingFailReset;
                 }
-            } else {
+            }
+            else
+            {
                 sys_rt_exec_alarm = ExecAlarm::AbortCycle;
             }
-            st_go_idle();  // Force kill steppers. Position has likely been lost.
+            st_go_idle(); // Force kill steppers. Position has likely been lost.
         }
-        ganged_mode = SquaringMode::Dual;  // in case an error occurred during squaring
+        ganged_mode = SquaringMode::Dual; // in case an error occurred during squaring
 
 #ifdef USE_I2S_STEPS
-        if (current_stepper == ST_I2S_STREAM) {
+        if (current_stepper == ST_I2S_STREAM)
+        {
             i2s_out_reset();
         }
 #endif
